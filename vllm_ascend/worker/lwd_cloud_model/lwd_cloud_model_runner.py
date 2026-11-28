@@ -898,10 +898,8 @@ class LwdCloudModelRunner(LwdBaseModelRunner):
         hidden_size = layout.hidden_size
         total_rows = sum(window.rows for window in plan)
         stream = self._lwd_h2d_stream()
-        used_event = self._lwd_win_used_ev[win_idx]
         with torch.npu.stream(stream):
-            if used_event is not None:
-                stream.wait_event(used_event)
+            stream.wait_event(self._lwd_win_used_ev[win_idx])
             embed_offset = 0
             # The device window is segment-major like the wire payload, so
             # each segment is filled at its own running offset.
@@ -1063,9 +1061,11 @@ class LwdCloudModelRunner(LwdBaseModelRunner):
         buffers = getattr(self, "_lwd_win_dev", None)
         depth = max(_LWD_WINDOW_MIN_DEPTH, min_depth)
         if buffers is not None and buffers[0].numel() >= numel:
-            while len(buffers) < depth:
-                buffers.append(torch.empty(buffers[0].numel(), dtype=torch.bfloat16, device=self.device))
-                self._lwd_win_used_ev.append(None)
+            if len(buffers) < depth:
+                extra = [torch.empty_like(buffers[0]) for _ in range(depth - len(buffers))]
+                allocated = torch.npu.current_stream(self.device).record_event()
+                buffers.extend(extra)
+                self._lwd_win_used_ev.extend([allocated] * len(extra))
         else:
             for event in getattr(self, "_lwd_win_used_ev", ()):
                 if event is not None:
@@ -1074,9 +1074,12 @@ class LwdCloudModelRunner(LwdBaseModelRunner):
             budget = self.vllm_config.scheduler_config.max_num_batched_tokens
             capacity = max(numel, per_row * budget)
             buffers = [torch.empty(capacity, dtype=torch.bfloat16, device=self.device) for _ in range(depth)]
+            # All new windows share an allocation stream. Order the first H2D
+            # write after its earlier work on any recycled allocator blocks.
+            allocated = torch.npu.current_stream(self.device).record_event()
             self._lwd_win_dev = buffers
+            self._lwd_win_used_ev = [allocated] * depth
             self._lwd_win_flip = 0
-            self._lwd_win_used_ev = [None] * depth
         win_idx = self._lwd_win_flip % len(buffers)
         self._lwd_win_flip = (win_idx + 1) % len(buffers)
         return buffers[win_idx][:numel], win_idx

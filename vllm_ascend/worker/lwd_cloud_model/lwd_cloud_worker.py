@@ -235,6 +235,7 @@ class LwdCloudWorker(LwdWorkerBase):
         fields: LwdRecvHintFields,
         recv_buffer: Any,
         stage_segments: list[tuple[Any, int, int]],
+        ready_event: Any | None,
     ) -> LwdTransferRequest:
         """Build a staged UP receive with the exact hash-payload geometry."""
         return LwdTransferRequest(
@@ -247,6 +248,7 @@ class LwdCloudWorker(LwdWorkerBase):
             seqno=fields.seqno,
             aux_num_elements=fields.aux_rows * 3,
             recv_buffer=recv_buffer,
+            recv_buffer_ready_event=ready_event,
             stage_segments=stage_segments,
         )
 
@@ -443,7 +445,7 @@ class LwdCloudWorker(LwdWorkerBase):
         assert stager is not None
         numel = self._lwd_up_layout.numel(fields.num_tokens)
         stage_key = (fields.connection, fields.seqno)
-        recv_buffer, _slot = stager.allocate(stage_key, numel)
+        recv_buffer, slot = stager.allocate(stage_key, numel)
         segments = stager.plan_recv_segments(
             seqno=stage_key,
             numel=numel,
@@ -456,7 +458,7 @@ class LwdCloudWorker(LwdWorkerBase):
             refills=fields.refills,
             prefix_nonces=fields.prefix_nonces,
         )
-        request = self._lwd_build_up_recv_request(fields, recv_buffer, segments)
+        request = self._lwd_build_up_recv_request(fields, recv_buffer, segments, stager.allocation_event(slot))
         return lwd_get_data_plane().submit_recv(request)
 
     def _early_recv_quota(self, connections: list[ConnectionId]) -> int:

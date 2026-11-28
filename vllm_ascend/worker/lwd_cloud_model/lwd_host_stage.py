@@ -268,6 +268,7 @@ class LwdHostStager:
         self._device_factory = device_factory
         self._lock = threading.Lock()
         self._slot_buffers: dict[int, LwdBuffer] = {}
+        self._slot_allocation_events: dict[int, object] = {}
         self._slot_owner: dict[int, LwdStageKey | int] = {slot: -1 for slot in range(slots)}
         self._seqno_slot: dict[LwdStageKey, int] = {}
         self._batches: dict[LwdStageKey, LwdStagedBatch] = {}
@@ -366,10 +367,20 @@ class LwdHostStager:
             buf = self._slot_buffers.get(slot)
             if buf is None or buf.numel() < numel:
                 buf = self._make_device_buffer(self.max_numel or numel)
+                device = getattr(buf, "device", None)
+                if device is not None and device.type == "npu":
+                    import torch
+
+                    self._slot_allocation_events[slot] = torch.npu.current_stream(device).record_event()
                 self._slot_buffers[slot] = buf
             self._slot_owner[slot] = seqno
             self._seqno_slot[seqno] = slot
         return buf[:numel], slot
+
+    def allocation_event(self, slot: int) -> object | None:
+        """Return the allocation-stream event until this storage finishes its first receive."""
+        with self._lock:
+            return self._slot_allocation_events.get(slot)
 
     def abandon(self, seqno: LwdStageKey) -> None:
         """Roll back a plan and allocation whose receive was never posted."""
@@ -523,6 +534,7 @@ class LwdHostStager:
             slot = self._seqno_slot.pop(seqno, -1)
             if slot >= 0:
                 self._slot_owner[slot] = -1
+                self._slot_allocation_events.pop(slot, None)
             if self._last_delivered is None or _stage_sort_key(seqno) > _stage_sort_key(self._last_delivered):
                 self._last_delivered = seqno
             self._complete_end_plan(seqno, delivered=True)
@@ -542,8 +554,7 @@ class LwdHostStager:
             raise LwdHostStageGeometryError(f"req={req_id}: not staged")
         start, end = req.read_range(n_rows)
         tail_starts = tuple(
-            req.tail_range(index, n_rows)[0] if per_row else -1
-            for index, per_row in enumerate(req.tail_sizes)
+            req.tail_range(index, n_rows)[0] if per_row else -1 for index, per_row in enumerate(req.tail_sizes)
         )
         return start, end - start, tail_starts
 
@@ -714,11 +725,7 @@ class LwdHostStager:
             self._host_bytes += (host.numel + host.tail_numel) * 2
             if offset > 0:
                 host.seed_prefix(offset)
-        elif (
-            host.prompt_rows != prompt_rows
-            or host.hidden_size != hidden_size
-            or host.tail_sizes != tail_sizes
-        ):
+        elif host.prompt_rows != prompt_rows or host.hidden_size != hidden_size or host.tail_sizes != tail_sizes:
             raise LwdHostStageGeometryError(f"req={req_id}: later chunk geometry differs from the first chunk")
         else:
             if host.prefix_nonce != prefix_nonce:

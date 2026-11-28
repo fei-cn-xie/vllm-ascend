@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from vllm.config.lwd.topology import LwdConnectionId as ConnectionId
@@ -91,6 +91,8 @@ class LwdTransferRequest:
     # payload (e.g. a bf16 deepstack frame) only sets it, without changing
     # the channel structure.
     aux_dtype: Any | None = None
+    # The receive stream waits for this allocation-stream event before its first write.
+    recv_buffer_ready_event: Any | None = field(default=None, kw_only=True)
     # recv: optional caller-owned device slot for the main frame. Its numel
     # must exactly match num_elements; when omitted, the queue allocates it.
     recv_buffer: Any | None = None
