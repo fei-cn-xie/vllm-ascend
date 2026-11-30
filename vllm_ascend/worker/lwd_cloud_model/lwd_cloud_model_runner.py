@@ -1338,20 +1338,17 @@ class LwdCloudModelRunner(LwdBaseModelRunner):
                 merged = (
                     cast(np.ndarray, host_indices[0].data)
                     if len(host_indices) == 1
-                    else np.concatenate(
-                        [cast(np.ndarray, indices.data) for indices in host_indices]
-                    )
+                    else np.concatenate([cast(np.ndarray, indices.data) for indices in host_indices])
                 )
                 device_data = self._lwd_h2d_stage_i64(merged)
                 offset = 0
                 for connection, indices in list(spec_indices.items()):
                     size = cast(np.ndarray, indices.data).size
-                    spec_indices[connection] = indices._replace(
-                        data=device_data[offset : offset + size]
-                    )
+                    spec_indices[connection] = indices._replace(data=device_data[offset : offset + size])
                     offset += size
                 assert offset == device_data.numel()
         payloads: list[LwdDownPayload] = []
+        ready_event = torch.npu.Event()
         for connection in groups:
             group_valid = group_valids[connection]
             if spec_decode_metadata is None:
@@ -1382,8 +1379,6 @@ class LwdCloudModelRunner(LwdBaseModelRunner):
                 counts_dev = torch.ones(n_req, dtype=torch.int32, device=logits.device)
                 meta_dev = torch.cat(ranks_list + [counts_dev, counts_dev])
             selection_done = time.monotonic()
-            ready_event = torch.npu.Event()
-            ready_event.record()
             lwd_logger.info(
                 "[Lwd][perf] collect connection=%s rows=%d rank=%.2f total=%.2fms",
                 connection,
@@ -1401,6 +1396,10 @@ class LwdCloudModelRunner(LwdBaseModelRunner):
                     [r for i, r in enumerate(batch_req_ids) if group_valid[i]],
                 )
             )
+        # One shared event for every connection: record it only after all metas
+        # are assembled, before the payloads leave collect.
+        if payloads:
+            ready_event.record()
         return payloads
 
     def _lwd_pack_plain_down_rows(
@@ -1453,9 +1452,7 @@ class LwdCloudModelRunner(LwdBaseModelRunner):
         starts_v = seg_starts[vidx_np].astype(np.int64)
         n_rows = int(vlen_np.sum())
         req_idx_np = np.repeat(vidx_np, vlen_np)
-        pos_idx_np = np.arange(n_rows, dtype=np.int64) - np.repeat(
-            np.cumsum(vlen_np) - vlen_np, vlen_np
-        )
+        pos_idx_np = np.arange(n_rows, dtype=np.int64) - np.repeat(np.cumsum(vlen_np) - vlen_np, vlen_np)
         row_sel_np = np.repeat(starts_v, vlen_np) + pos_idx_np
         data = np.concatenate([req_idx_np, pos_idx_np, row_sel_np, vidx_np, vlen_np])
         return LwdSpecDownIndices(data, n_rows, vidx_np.size, vlen_np)
