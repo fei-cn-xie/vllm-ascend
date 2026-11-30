@@ -20,6 +20,10 @@ from vllm_ascend.distributed.lwd_data_plane.lwd_data_plane import (
 from vllm_ascend.distributed.lwd_data_plane.lwd_payload_scrambler import (
     lwd_get_payload_scrambler,
 )
+from vllm_ascend.distributed.lwd_data_plane.lwd_types import (
+    ConnectionId,
+    LwdChannelType,
+)
 from vllm_ascend.worker.worker import NPUWorker
 
 
@@ -70,8 +74,30 @@ class LwdWorkerBase(NPUWorker):
         # Ascend-side MC2 groups and the vllm-side TP/EP groups need no
         # override here: native ``init_ascend_model_parallel`` routes to
         # the LWD layout itself when ``lwd_config`` is present.
+        from vllm.distributed.lwd.host import (
+            lwd_data_plane_is_host,
+            lwd_set_peer_restart_handler,
+        )
+
         from vllm_ascend.distributed.lwd_data_plane.lwd_channels import (
             lwd_init_channels,
         )
 
+        if lwd_data_plane_is_host():
+            lwd_set_peer_restart_handler(self._reset_lwd_peer)
         lwd_init_channels()
+
+    def _reset_lwd_peer(
+        self,
+        connection: ConnectionId,
+        channel: LwdChannelType,
+        op: str,
+        drop_early_recv: bool,
+    ) -> None:
+        lwd_get_data_plane().reset_channel_seqno(connection, channel, op)
+        if drop_early_recv:
+            from vllm_ascend.worker.lwd_cloud_model.lwd_cloud_worker import (
+                drop_endpoint_early_recv,
+            )
+
+            drop_endpoint_early_recv(connection)

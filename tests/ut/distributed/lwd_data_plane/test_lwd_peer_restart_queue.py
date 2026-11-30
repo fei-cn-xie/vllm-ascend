@@ -13,10 +13,11 @@ import threading
 from collections.abc import Callable
 
 import pytest
+from vllm.distributed.lwd import lwd_data_plane as common_plane_module
 
 from vllm_ascend.distributed.lwd_data_plane import lwd_data_plane as plane_module
 from vllm_ascend.distributed.lwd_data_plane.host.lwd_host_transfer_queue import LwdHostTransferQueue
-from vllm_ascend.distributed.lwd_data_plane.host.ucx_io import LwdNpuUcxChannelIo
+from vllm_ascend.distributed.lwd_data_plane.host.ucx_io import LwdBaseUcxChannelIo
 from vllm_ascend.distributed.lwd_data_plane.lwd_data_plane import LwdDataPlane
 from vllm_ascend.distributed.lwd_data_plane.lwd_transfer_future import LwdTransferFuture
 from vllm_ascend.distributed.lwd_data_plane.lwd_transfer_queue import LwdTransferQueue
@@ -49,6 +50,7 @@ class _RecordingHostQueue(LwdHostTransferQueue):
     """Host queue with the same execution recorder and no UCX work."""
 
     def __init__(self, *args, **kwargs) -> None:
+        kwargs.setdefault("device", "cpu")
         super().__init__(*args, **kwargs)
         self.executed: list[int] = []
 
@@ -76,8 +78,8 @@ class _SkipTransport:
         self.fail_reasons.append(reason)
 
 
-def _skip_io() -> tuple[LwdNpuUcxChannelIo, _SkipTransport]:
-    io = object.__new__(LwdNpuUcxChannelIo)
+def _skip_io() -> tuple[LwdBaseUcxChannelIo, _SkipTransport]:
+    io = object.__new__(LwdBaseUcxChannelIo)
     transport = _SkipTransport()
     io._op = "recv"
     io._ch = transport
@@ -153,7 +155,9 @@ def test_reset_without_a_queue_logs_miss(plane: LwdDataPlane, monkeypatch: pytes
     """Every built IO registers its own reset, so a miss is a wiring bug that
     must surface in the log instead of passing silently."""
     errors: list[str] = []
-    monkeypatch.setattr(plane_module.logger, "error", lambda msg, *args: errors.append(msg % args if args else msg))
+    monkeypatch.setattr(
+        common_plane_module.logger, "error", lambda msg, *args: errors.append(msg % args if args else msg)
+    )
     plane.reset_channel_seqno(ConnectionId(3, 3, 0), UP, "recv")
     assert any("reset_channel_seqno MISS" in message for message in errors)
 

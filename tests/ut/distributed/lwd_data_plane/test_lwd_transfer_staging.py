@@ -173,7 +173,7 @@ def test_d2h_waits_for_post_descramble_event(
     npu_runtime: _NpuRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from vllm_ascend.distributed.lwd_data_plane import lwd_payload_scrambler as scrambler_module
+    from vllm.distributed.lwd import lwd_payload_scrambler as scrambler_module
 
     scrambler = MagicMock()
     scrambler.descramble.side_effect = lambda tensor, seed: npu_runtime.operations.append(("descramble", seed))
