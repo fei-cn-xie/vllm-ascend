@@ -75,10 +75,7 @@ up_payload = load_module(
         "vllm.transformers_utils": types.ModuleType("vllm.transformers_utils"),
         "vllm.transformers_utils.config": fake_hf_config_module,
         "vllm_ascend.worker.lwd_hash.lwd_hash_routing": fake_routing,
-        **{
-            name: types.ModuleType(name)
-            for name in ("vllm_ascend.worker", "vllm_ascend.worker.lwd_hash")
-        },
+        **{name: types.ModuleType(name) for name in ("vllm_ascend.worker", "vllm_ascend.worker.lwd_hash")},
     },
 )
 
@@ -311,6 +308,35 @@ def test_host_stager_init_uses_scheduler_token_capacity(worker) -> None:
     assert worker._early_recv_max_inflight == 2
     assert worker._lwd_stager.slots == 2
     assert worker._lwd_stager.max_numel == 7 * (4 + 4 * 2 * 3)
+
+
+def test_prefill_slot_keeps_allocation_event_until_staged(worker, monkeypatch):
+    stager = host_stage.LwdHostStager(device="npu:0", slots=1, empty_factory=FakeBuffer)
+    worker._lwd_stager = stager
+    device = NS(type="npu")
+    stream = mock.Mock()
+    first, grown = object(), object()
+    stream.record_event.side_effect = [first, grown]
+
+    def allocate_buffer(numel, **kwargs):
+        buffer = FakeBuffer(numel)
+        buffer.device = device
+        return buffer
+
+    current_stream = mock.Mock(return_value=stream)
+    torch_stub = NS(empty=allocate_buffer, bfloat16="bf16", npu=NS(current_stream=current_stream))
+    monkeypatch.setitem(sys.modules, "torch", torch_stub)
+    # Planning can be abandoned before the UCX callback ever sees the event.
+    key = (OTHER_CONNECTION, 0)
+    stager.allocate(key, 4)
+    stager.abandon(key)
+    for seqno, rows, expected_event in [(0, 1, first), (1, 1, None), (2, 2, grown)]:
+        start_early_irecv(worker, make_hint(seqno, [f"r{seqno}"], [rows], [0], [rows]))
+        assert worker._data_plane.requests[-1].recv_buffer_ready_event is expected_event
+        worker._report_irecv_completions()
+
+    assert current_stream.call_args_list == [mock.call(device), mock.call(device)]
+    assert stream.record_event.call_count == 2
 
 
 def test_completion_reports_cumulative_rows_and_releases_device(worker) -> None:

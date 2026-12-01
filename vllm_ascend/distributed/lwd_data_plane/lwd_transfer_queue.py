@@ -330,6 +330,8 @@ class LwdTransferQueue:
                 handles = self._post_send(req)
                 keepalive = (req.tensor, req.aux_tensor)
             else:
+                if req.recv_buffer_ready_event is not None:
+                    stream.wait_event(req.recv_buffer_ready_event)
                 tensor, aux_tensor, handles = self._post_recv(req)
             done_event = self._bridge_and_record(handles)
             seed = lwd_scramble_seed_for(req) if req.op == "recv" else None

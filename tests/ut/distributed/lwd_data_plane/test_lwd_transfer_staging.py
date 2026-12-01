@@ -142,8 +142,10 @@ def test_external_slot_and_segmented_d2h_order(npu_runtime: _NpuRuntime) -> None
     slot = torch.arange(6)
     first_dst = _destination(npu_runtime, 2)
     second_dst = _destination(npu_runtime, 2)
+    allocated = npu_runtime.create_event()
     request = _request(
         recv_buffer=slot,
+        recv_buffer_ready_event=allocated,
         stage_segments=[(first_dst, 1, 2), (second_dst, 4, 2)],
     )
 
@@ -153,7 +155,9 @@ def test_external_slot_and_segmented_d2h_order(npu_runtime: _NpuRuntime) -> None
     copies = [operation for operation in npu_runtime.operations if operation[0] == "copy"]
     assert [operation[2].tolist() for operation in copies] == [[1, 2], [4, 5]]
     assert all(operation[3] is True for operation in copies)
+    assert npu_runtime.channel_stream.waits == [allocated]
     assert [operation[0] for operation in npu_runtime.operations] == [
+        "recv_wait",
         "recv",
         "hccl_wait",
         "record",
